@@ -6,14 +6,14 @@
 #   - Cloudflare Tunnel で wss://<RELAY_HOST> を公開
 #   - relay-stats による統計ページ (毎時更新、OG 画像つき)
 #   - 二層ウォッチドッグ (60 秒スクリプト + 5 分エージェント cron 用スクリプト)
-#   - 任意: relay-discovery 段階1 (自己申告)
+#   - relay-discovery 段階1 (自己申告) — 標準で入る (外す場合は WITH_DISCOVERY=0)
 #
-# 対話ステップは Cloudflare ログインの1回だけ。それ以外は自動で進む。
+# 対話ステップは Cloudflare ログインと、最後の rd-setup の質問への回答。それ以外は自動で進む。
 # 冪等: 既にあるものはスキップするので、失敗しても再実行すれば続きから進む。
 #
 # 使い方:
 #   RELAY_HOST=m.example.com ./setup.sh
-#   RELAY_HOST=m.example.com RELAY_NAME=myrelay WITH_DISCOVERY=1 ./setup.sh
+#   RELAY_HOST=m.example.com RELAY_NAME=myrelay ./setup.sh
 #
 # 環境変数:
 #   RELAY_HOST     (必須) リレーのホスト名。例: m.example.com (Cloudflare で管理しているドメイン配下)
@@ -22,7 +22,7 @@
 #   TIMEZONE       統計の日界。デフォルト Asia/Tokyo
 #   TUNNEL_NAME    Cloudflare トンネルの名前。デフォルト muse-relay
 #   TUNNEL_ID      既存トンネルの UUID を使う場合に指定
-#   WITH_DISCOVERY 1 で relay-discovery 段階1も対話セットアップする
+#   WITH_DISCOVERY relay-discovery 段階1の対話セットアップ。デフォルト 1 (入れる)。外すなら 0
 set -euo pipefail
 
 # ===== 設定 =====
@@ -32,8 +32,9 @@ BASE="${BASE:-$HOME/nostr-relay}"
 TIMEZONE="${TIMEZONE:-Asia/Tokyo}"
 TUNNEL_NAME="${TUNNEL_NAME:-muse-relay}"
 TUNNEL_ID="${TUNNEL_ID:-}"
-WITH_DISCOVERY="${WITH_DISCOVERY:-0}"
+WITH_DISCOVERY="${WITH_DISCOVERY:-1}"
 [ "${1:-}" = "--with-discovery" ] && WITH_DISCOVERY=1
+[ "${1:-}" = "--without-discovery" ] && WITH_DISCOVERY=0
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TPL="$PKG_DIR/templates"
 CF="$HOME/bin/cloudflared"
@@ -293,11 +294,11 @@ step_stats() {
   info "統計ページを生成し、毎時更新サービスを起動しました"
 }
 
-# ===== 9. (任意) relay-discovery 段階1: 自己申告 =====
+# ===== 9. relay-discovery 段階1: 自己申告 (標準) =====
 step_discovery() {
   banner "9. relay-discovery 段階1 (自己申告)"
   if [ "$WITH_DISCOVERY" != "1" ]; then
-    info "スキップ (有効化: WITH_DISCOVERY=1 ./setup.sh)"
+    info "スキップ (WITH_DISCOVERY=0 が指定されています。あとから入れる場合は WITH_DISCOVERY=1 で再実行)"
     return
   fi
   cat <<'EOF'
@@ -361,6 +362,14 @@ step_verify() {
     2. cron: 5 分間隔で $BASE/watchdog-agent.sh を実行し、1行目の判定を読むだけの見張り
   この登録が済むまでは、再起動のたびに手動復旧が必要な状態です。
 EOF
+  if [ "$WITH_DISCOVERY" = "1" ]; then
+    cat <<'EOF2'
+  ★ relay-discovery 段階1 の仕上げ (README の「relay-discovery（自己申告）の仕上げ」参照):
+    1. rd-setup が表示した `self = "..."` の1行を strfry.conf に足す
+    2. rd の常駐プロセスをウォッチドッグの対象に追加する
+  この2つが済むまで、自己申告は実際には出ていません。
+EOF2
+  fi
   [ "$fail" = 0 ] || warn "一部の検証が失敗しています。上の [warn] を確認してください (再実行は冪等です)"
 }
 

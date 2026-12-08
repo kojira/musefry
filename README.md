@@ -9,7 +9,7 @@ Muse の VM 上に、個人用 Nostr リレーを一式立てるためのセッ�
 - **Cloudflare Tunnel** — `wss://<あなたのホスト名>` を公開
 - **relay-stats**（[kojira/relay-stats](https://github.com/kojira/relay-stats)）— ブラウザで開いたときに見える統計ページを毎時生成（OG 画像つき）
 - **二層ウォッチドッグ** — VM の再起動や /etc のロールバックから自動復旧する仕組み（後述）
-- 任意で **relay-discovery 段階1**（自己申告）— [kojira/relay-discovery](https://github.com/kojira/relay-discovery)
+- **relay-discovery 段階1**（自己申告）— [kojira/relay-discovery](https://github.com/kojira/relay-discovery)。リレーが自分の状態と方針を5分ごとに kind 30166 で知らせる仕組みで、標準で入ります（外す場合は `WITH_DISCOVERY=0`）
 
 ## 前提
 
@@ -36,7 +36,7 @@ RELAY_HOST=m.example.com ./setup.sh
 | `TIMEZONE` | 統計の日界 | `Asia/Tokyo` |
 | `TUNNEL_NAME` | Cloudflare トンネルの名前 | `muse-relay` |
 | `TUNNEL_ID` | 既存トンネルを使う場合の UUID | — |
-| `WITH_DISCOVERY` | `1` で relay-discovery 段階1も入れる | `0` |
+| `WITH_DISCOVERY` | relay-discovery 段階1（自己申告）を入れるか。`0` で外せる | `1` |
 
 スクリプトは冪等です。失敗したら原因を直してもう一度実行すれば、済んだ手順はスキップされて続きから進みます。
 
@@ -103,9 +103,9 @@ exec で `~/nostr-relay/watchdog-agent.sh` を実行する（復旧時は最大9
 
 `cert.pem` や認証情報ファイルの中身は秘密情報です。リポジトリにコミットしないでください（`.gitignore` でも除外しています）。
 
-## relay-discovery を入れたら
+## relay-discovery（自己申告）の仕上げ
 
-`WITH_DISCOVERY=1` で段階1（自己申告）の対話セットアップまで行います。そのあと手作業で:
+段階1（自己申告）は setup.sh の標準手順に含まれていて、対話セットアップまで自動で行います（`WITH_DISCOVERY=0` で外した場合を除く）。そのあと手作業で:
 
 1. 表示された `self = "..."` の1行を `$BASE/strfry.conf` の `relay.info` に足す（strfry は設定を自動で読み直すので再起動は不要）
 2. rd の常駐プロセスをウォッチドッグの対象に追加する。追加のしかたは relay-stats サービスの前例と同じで、`watchdog-agent.sh` とフック用スクリプトの両方に「ユニットの有無チェック・状態チェック・復旧時の start」を1サービス分足す
