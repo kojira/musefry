@@ -1,0 +1,22 @@
+# 実値をコミットしないための除外。
+# 生成物は通常 ~/nostr-relay や ~/.cloudflared (このリポジトリの外) に作られるが、
+# うっかりリポジトリ内で実行・配置した場合に備えて広めに除外する。
+
+# Cloudflare の認証情報・生成済み設定 (トンネル ID などの実値を含む)
+.cloudflared/
+*.json
+config.yml
+
+# リレーのデータ・生成物
+db/
+www/
+*.log
+
+# リポジトリ内で setup.sh を実行した場合の生成物
+nostr-relay/
+chrome/
+local/
+src-fork/
+relay-stats/
+relay-discovery/
+__pycache__/
