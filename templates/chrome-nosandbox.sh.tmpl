@@ -1,0 +1,6 @@
+#!/bin/bash
+# Chrome for Testing headless shell のラッパー。
+# Muse の VM ではプロセスが root で動くため --no-sandbox が必須
+# (無いと Chrome が "Running as root without --no-sandbox is not supported" で起動を拒否する)。
+# relay-stats の og.py は環境変数 CHROME でこのラッパーを指す。
+exec __BASE__/chrome/chrome-headless-shell-linux64/chrome-headless-shell --no-sandbox "$@"

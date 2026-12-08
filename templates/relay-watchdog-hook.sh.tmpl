@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# __RELAY_NAME__ (__RELAY_HOST__) relay watchdog — hook polling script.
+# Checks systemd services + unit files + public NIP-11 every poll.
+# Healthy: log a measurement line, stay silent (no agent, no tokens).
+# Down: scripted recovery (reinstall units from ~/nostr-relay/systemd/,
+# start services, wait for the public endpoint), then wake an agent
+# only to report the recovery — or to intervene if recovery failed.
+set -uo pipefail
+source "$HATCH_HOOK_RUNTIME"
+
+UNITS_SRC="__BASE__/systemd"
+WLOG="__BASE__/watchdog-log.md"
+DRY=0
+[ "${HATCH_HOOK_DRY_RUN:-0}" = "1" ] && DRY=1
+
+now_jst() { TZ=__TIMEZONE__ date '+%Y-%m-%d %H:%M'; }
+svc_state() { systemctl is-active "$1" 2>/dev/null || true; }
+nip11_ok() { curl -s -m 10 -H 'Accept: application/nostr+json' https://__RELAY_HOST__/ 2>/dev/null | grep -q '"name":"__RELAY_NAME__"'; }
+
+BOOT="$(uptime -s 2>/dev/null || echo unknown)"
+UNITS=present
+if [ ! -f /etc/systemd/system/__SVC_STRFRY__.service ] || [ ! -f /etc/systemd/system/__SVC_CLOUDFLARED__.service ] || [ ! -f /etc/systemd/system/__SVC_STATS__.service ]; then
+  UNITS=missing
+fi
+S1="$(svc_state __SVC_STRFRY__)"; [ "$S1" = "active" ] || S1=down
+S2="$(svc_state __SVC_CLOUDFLARED__)"; [ "$S2" = "active" ] || S2=down
+S3="$(svc_state __SVC_STATS__)"; [ "$S3" = "active" ] || S3=down
+NIP=ng; if nip11_ok; then NIP=ok; fi
+
+write_log() {
+  [ "$DRY" = "1" ] && return 0
+  echo "$(now_jst) JST | boot=$BOOT | units=$UNITS | strfry=$S1 | cloudflared=$S2 | stats=$S3 | nip11=$NIP | action=$1" >> "$WLOG"
+}
+
+if [ "$UNITS" = present ] && [ "$S1" = active ] && [ "$S2" = active ] && [ "$S3" = active ] && [ "$NIP" = ok ]; then
+  write_log none
+  log "healthy" '{"nip11":"ok"}'
+  silent "healthy" '{"action":"none"}'
+  exit 0
+fi
+
+if [ "$DRY" = "1" ]; then
+  log "dry-run: would recover" "{\"units\":\"$UNITS\",\"strfry\":\"$S1\",\"cloudflared\":\"$S2\",\"nip11\":\"$NIP\"}"
+  wake "would_recover" "{\"units\":\"$UNITS\",\"strfry\":\"$S1\",\"cloudflared\":\"$S2\",\"nip11\":\"$NIP\"}"
+  exit 0
+fi
+
+# Scripted recovery.
+if [ "$UNITS" = missing ]; then
+  sudo -n cp "$UNITS_SRC/__SVC_STRFRY__.service" "$UNITS_SRC/__SVC_CLOUDFLARED__.service" "$UNITS_SRC/__SVC_STATS__.service" /etc/systemd/system/ 2>/dev/null || true
+  sudo -n systemctl daemon-reload 2>/dev/null || true
+  sudo -n systemctl enable __SVC_STRFRY__ __SVC_CLOUDFLARED__ __SVC_STATS__ 2>/dev/null || true
+  UNITS=present
+fi
+sudo -n systemctl start __SVC_STRFRY__ 2>/dev/null || true
+sudo -n systemctl start __SVC_CLOUDFLARED__ 2>/dev/null || true
+sudo -n systemctl start __SVC_STATS__ 2>/dev/null || true
+
+for i in 1 2 3 4 5 6; do
+  sleep 10
+  if nip11_ok; then NIP=ok; break; fi
+done
+S1="$(svc_state __SVC_STRFRY__)"; [ "$S1" = "active" ] || S1=down
+S2="$(svc_state __SVC_CLOUDFLARED__)"; [ "$S2" = "active" ] || S2=down
+S3="$(svc_state __SVC_STATS__)"; [ "$S3" = "active" ] || S3=down
+
+if [ "$NIP" = ok ]; then
+  write_log recovered
+  log "recovered" "{\"boot\":\"$BOOT\"}"
+  wake "recovered" "{\"boot\":\"$BOOT\",\"units\":\"$UNITS\",\"strfry\":\"$S1\",\"cloudflared\":\"$S2\",\"nip11\":\"$NIP\"}"
+else
+  write_log failed
+  log "recovery failed" "{\"boot\":\"$BOOT\"}"
+  wake "recovery_failed" "{\"boot\":\"$BOOT\",\"units\":\"$UNITS\",\"strfry\":\"$S1\",\"cloudflared\":\"$S2\",\"nip11\":\"$NIP\"}"
+fi

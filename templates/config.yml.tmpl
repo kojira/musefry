@@ -1,0 +1,6 @@
+tunnel: __TUNNEL_ID__
+credentials-file: __HOME__/.cloudflared/__TUNNEL_ID__.json
+ingress:
+  - hostname: __RELAY_HOST__
+    service: http://127.0.0.1:7777
+  - service: http_status:404

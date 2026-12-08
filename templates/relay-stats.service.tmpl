@@ -1,0 +1,16 @@
+[Unit]
+Description=__RELAY_NAME__ relay-stats hourly page generator (__RELAY_HOST__)
+After=network.target __RELAY_NAME__-strfry.service
+Wants=__RELAY_NAME__-strfry.service
+
+[Service]
+Type=simple
+Environment=HOME=__HOME__
+Environment=CHROME=__BASE__/chrome/chrome-nosandbox.sh
+WorkingDirectory=__BASE__/relay-stats
+ExecStart=__BASE__/relay-stats/loop.sh __RELAY_HOST__ __BASE__/db
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

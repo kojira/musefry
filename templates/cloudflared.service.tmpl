@@ -1,0 +1,14 @@
+[Unit]
+Description=__RELAY_NAME__ Cloudflare tunnel (__RELAY_HOST__)
+After=network.target __RELAY_NAME__-strfry.service
+Wants=__RELAY_NAME__-strfry.service
+
+[Service]
+Type=simple
+Environment=HOME=__HOME__
+ExecStart=__HOME__/bin/cloudflared tunnel --config __HOME__/.cloudflared/config.yml --protocol http2 --edge 198.41.192.7:7844 --edge 198.41.192.27:7844 --edge 198.41.200.13:7844 --edge 198.41.200.23:7844 run __TUNNEL_ID__
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

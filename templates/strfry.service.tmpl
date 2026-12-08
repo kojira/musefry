@@ -1,0 +1,14 @@
+[Unit]
+Description=__RELAY_NAME__ strfry Nostr relay (__RELAY_HOST__)
+After=network.target
+
+[Service]
+Type=simple
+Environment=LD_LIBRARY_PATH=__BASE__/local/lib
+WorkingDirectory=__BASE__
+ExecStart=__BASE__/src/strfry --config __BASE__/strfry.conf relay
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
