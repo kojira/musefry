@@ -48,6 +48,12 @@ die()    { printf '\n[error] %s\n' "$1" >&2; exit 1; }
 # テンプレートの __PLACEHOLDER__ を実値に置換して書き出す
 esc() { printf '%s' "$1" | sed -e 's/[|&\\]/\\&/g'; }
 render() { # render <template> <dest>
+  # discovery サービス名は WITH_DISCOVERY=1 のときだけ実名、0 のときは空文字
+  # (ウォッチドッグ側は空文字で discovery チェックを無効化する)
+  local svc_discovery=""
+  [ "$WITH_DISCOVERY" = "1" ] && svc_discovery="${RELAY_NAME}-discovery"
+  local node_bin
+  node_bin="$(command -v node || echo /usr/bin/node)"
   sed -e "s|__BASE__|$(esc "$BASE")|g" \
       -e "s|__HOME__|$(esc "$HOME")|g" \
       -e "s|__RELAY_HOST__|$(esc "$RELAY_HOST")|g" \
@@ -56,6 +62,8 @@ render() { # render <template> <dest>
       -e "s|__SVC_STRFRY__|${RELAY_NAME}-strfry|g" \
       -e "s|__SVC_CLOUDFLARED__|${RELAY_NAME}-cloudflared|g" \
       -e "s|__SVC_STATS__|${RELAY_NAME}-relay-stats|g" \
+      -e "s|__SVC_DISCOVERY__|$(esc "$svc_discovery")|g" \
+      -e "s|__NODE_BIN__|$(esc "$node_bin")|g" \
       -e "s|__TIMEZONE__|$(esc "$TIMEZONE")|g" \
       "$1" > "$2"
 }
@@ -295,6 +303,9 @@ step_stats() {
 }
 
 # ===== 9. relay-discovery 段階1: 自己申告 (標準) =====
+# rd-setup の質問 (申告ポリシーの選択) は対話のまま残し、その後の機械的な仕上げ
+# (strfry.conf への self 行の記入、常駐サービスの設置、ウォッチドッグ対象化) は
+# ここで自動化する。手作業の仕上げは「あとでやる」では広まらないため。
 step_discovery() {
   banner "9. relay-discovery 段階1 (自己申告)"
   if [ "$WITH_DISCOVERY" != "1" ]; then
@@ -305,13 +316,59 @@ step_discovery() {
   relay-discovery は、リレーが自分の状態と方針を5分ごとに kind 30166 イベントで
   知らせる仕組みです (https://kojira.github.io/relay-discovery/)。
   常駐プログラムが1つ増えます (Node.js、メモリ 70〜100 MB 程度)。
-  セットアップは対話式です。表示される `self = "..."` の1行を strfry.conf に
-  足す作業が最後に必要です (rd-setup 自体は設定を書き換えません)。
+  セットアップは対話式で、申告ポリシーに関する質問に答えてください。
+  その後の仕上げ (strfry.conf への self 行の記入、常駐サービスの設置・起動、
+  ウォッチドッグの対象化) はこのスクリプトが自動で行います。
 EOF
   [ -d "$BASE/relay-discovery/.git" ] || git clone https://github.com/kojira/relay-discovery "$BASE/relay-discovery"
   (cd "$BASE/relay-discovery" && npm ci --omit=dev)
   (cd "$BASE/relay-discovery" && node bin/setup.js)
-  warn "rd の常駐プロセスはウォッチドッグの対象にまだ入っていません。README の「relay-discovery を入れたら」を参照して対象に追加してください"
+
+  # --- 仕上げ (自動) ---
+  # リレーの公開鍵を、config.json の secretKeyFile が指す鍵ファイルから導出する。
+  # 鍵の形式判定は relay-discovery 本体 (src/config.js の loadSecretKey) と同じ:
+  # nsec 始まりなら bech32 デコード、それ以外は hex。
+  local cfg="$HOME/.relay-discovery/config.json"
+  local pubkey=""
+  if [ -f "$cfg" ]; then
+    pubkey="$(cd "$BASE/relay-discovery" && node --input-type=module -e '
+      import { readFileSync } from "node:fs";
+      import { getPublicKey } from "nostr-tools/pure";
+      import { hexToBytes } from "@noble/hashes/utils.js";
+      import { decode } from "nostr-tools/nip19";
+      const cfg = JSON.parse(readFileSync(process.argv[1], "utf8"));
+      const raw = readFileSync(cfg.secretKeyFile, "utf8").trim();
+      const sk = raw.startsWith("nsec") ? decode(raw).data : hexToBytes(raw);
+      console.log(getPublicKey(sk));
+    ' "$cfg" 2>/dev/null || true)"
+  fi
+  if ! printf '%s' "$pubkey" | grep -qE '^[0-9a-f]{64}$'; then
+    warn "リレーの公開鍵を導出できませんでした ($cfg を確認してください)。self 行の記入と常駐サービスの設置をスキップします"
+    return
+  fi
+
+  # strfry.conf の self 行に公開鍵を入れる (strfry は設定を自動で読み直すので再起動不要)
+  if grep -q "self = \"$pubkey\"" "$BASE/strfry.conf"; then
+    info "strfry.conf の self は設定済みです"
+  elif grep -qE '^[[:space:]]*self = ' "$BASE/strfry.conf"; then
+    [ -f "$BASE/strfry.conf.pre-discovery-backup" ] \
+      || cp "$BASE/strfry.conf" "$BASE/strfry.conf.pre-discovery-backup"
+    sed -i -E "s|^([[:space:]]*self = )\"[^\"]*\"|\1\"$pubkey\"|" "$BASE/strfry.conf"
+    info "strfry.conf の self にリレーの公開鍵を設定しました (再起動不要)"
+  else
+    warn "strfry.conf に self 行が見つかりません。relay.info の中に self = \"$pubkey\" を手で足してください"
+  fi
+
+  # 常駐サービスを設置して起動する (原本は $BASE/systemd/、/etc へはコピー)。
+  # ウォッチドッグは手順7で描画済みのスクリプトが discovery サービスも見る。
+  mkdir -p "$BASE/systemd"
+  render "$TPL/discovery.service.tmpl" "$BASE/systemd/${RELAY_NAME}-discovery.service"
+  sudo -n cp "$BASE/systemd/${RELAY_NAME}-discovery.service" /etc/systemd/system/
+  sudo -n systemctl daemon-reload
+  sudo -n systemctl enable "${RELAY_NAME}-discovery"
+  sudo -n systemctl start "${RELAY_NAME}-discovery" \
+    || warn "discovery サービスの起動に失敗。systemctl status ${RELAY_NAME}-discovery で確認してください"
+  info "relay-discovery の常駐サービス (${RELAY_NAME}-discovery) を設置・起動しました (ウォッチドッグの対象にも入っています)"
 }
 
 # ===== 10. 検証 =====
@@ -339,6 +396,13 @@ step_verify() {
   else
     warn "公開 NIP-11 がまだ応答しません。トンネル接続に時間がかかっている可能性があります。数分後に curl で再確認してください"; fail=1
   fi
+  if [ "$WITH_DISCOVERY" = "1" ] && [ "$ok" = 1 ]; then
+    if curl -s -m 10 -H 'Accept: application/nostr+json' "https://$RELAY_HOST/" | grep -qE '"self":"[0-9a-f]{64}"'; then
+      info "公開 NIP-11 の self (自己申告の鍵): OK"
+    else
+      warn "公開 NIP-11 に self が出ていません。strfry.conf の self 行を確認してください (設定の読み直しに少し時間がかかる場合があります)"
+    fi
+  fi
   local title
   title="$(curl -s -m 10 -H 'Accept: text/html' "https://$RELAY_HOST/" | grep -o '<title>[^<]*</title>' | head -1 || true)"
   info "統計ページ title: ${title:-（未取得）}"
@@ -362,14 +426,6 @@ step_verify() {
     2. cron: 5 分間隔で $BASE/watchdog-agent.sh を実行し、1行目の判定を読むだけの見張り
   この登録が済むまでは、再起動のたびに手動復旧が必要な状態です。
 EOF
-  if [ "$WITH_DISCOVERY" = "1" ]; then
-    cat <<'EOF2'
-  ★ relay-discovery 段階1 の仕上げ (README の「relay-discovery（自己申告）の仕上げ」参照):
-    1. rd-setup が表示した `self = "..."` の1行を strfry.conf に足す
-    2. rd の常駐プロセスをウォッチドッグの対象に追加する
-  この2つが済むまで、自己申告は実際には出ていません。
-EOF2
-  fi
   [ "$fail" = 0 ] || warn "一部の検証が失敗しています。上の [warn] を確認してください (再実行は冪等です)"
 }
 

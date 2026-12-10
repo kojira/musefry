@@ -10,6 +10,9 @@ source "$HATCH_HOOK_RUNTIME"
 
 UNITS_SRC="__BASE__/systemd"
 WLOG="__BASE__/watchdog-log.md"
+# relay-discovery のサービス名。setup.sh が WITH_DISCOVERY=0 のときは空文字に描画し、
+# その場合は discovery チェック全体を無効化する (S4=off)。
+DISCOVERY_SVC="__SVC_DISCOVERY__"
 DRY=0
 [ "${HATCH_HOOK_DRY_RUN:-0}" = "1" ] && DRY=1
 
@@ -22,17 +25,24 @@ UNITS=present
 if [ ! -f /etc/systemd/system/__SVC_STRFRY__.service ] || [ ! -f /etc/systemd/system/__SVC_CLOUDFLARED__.service ] || [ ! -f /etc/systemd/system/__SVC_STATS__.service ]; then
   UNITS=missing
 fi
+if [ -n "$DISCOVERY_SVC" ] && [ ! -f "/etc/systemd/system/$DISCOVERY_SVC.service" ]; then
+  UNITS=missing
+fi
 S1="$(svc_state __SVC_STRFRY__)"; [ "$S1" = "active" ] || S1=down
 S2="$(svc_state __SVC_CLOUDFLARED__)"; [ "$S2" = "active" ] || S2=down
 S3="$(svc_state __SVC_STATS__)"; [ "$S3" = "active" ] || S3=down
+S4=off
+if [ -n "$DISCOVERY_SVC" ]; then
+  S4="$(svc_state "$DISCOVERY_SVC")"; [ "$S4" = "active" ] || S4=down
+fi
 NIP=ng; if nip11_ok; then NIP=ok; fi
 
 write_log() {
   [ "$DRY" = "1" ] && return 0
-  echo "$(now_jst) JST | boot=$BOOT | units=$UNITS | strfry=$S1 | cloudflared=$S2 | stats=$S3 | nip11=$NIP | action=$1" >> "$WLOG"
+  echo "$(now_jst) JST | boot=$BOOT | units=$UNITS | strfry=$S1 | cloudflared=$S2 | stats=$S3 | discovery=$S4 | nip11=$NIP | action=$1" >> "$WLOG"
 }
 
-if [ "$UNITS" = present ] && [ "$S1" = active ] && [ "$S2" = active ] && [ "$S3" = active ] && [ "$NIP" = ok ]; then
+if [ "$UNITS" = present ] && [ "$S1" = active ] && [ "$S2" = active ] && [ "$S3" = active ] && { [ "$S4" = active ] || [ "$S4" = off ]; } && [ "$NIP" = ok ]; then
   write_log none
   log "healthy" '{"nip11":"ok"}'
   silent "healthy" '{"action":"none"}'
@@ -48,13 +58,16 @@ fi
 # Scripted recovery.
 if [ "$UNITS" = missing ]; then
   sudo -n cp "$UNITS_SRC/__SVC_STRFRY__.service" "$UNITS_SRC/__SVC_CLOUDFLARED__.service" "$UNITS_SRC/__SVC_STATS__.service" /etc/systemd/system/ 2>/dev/null || true
+  [ -n "$DISCOVERY_SVC" ] && sudo -n cp "$UNITS_SRC/$DISCOVERY_SVC.service" /etc/systemd/system/ 2>/dev/null || true
   sudo -n systemctl daemon-reload 2>/dev/null || true
   sudo -n systemctl enable __SVC_STRFRY__ __SVC_CLOUDFLARED__ __SVC_STATS__ 2>/dev/null || true
+  [ -n "$DISCOVERY_SVC" ] && sudo -n systemctl enable "$DISCOVERY_SVC" 2>/dev/null || true
   UNITS=present
 fi
 sudo -n systemctl start __SVC_STRFRY__ 2>/dev/null || true
 sudo -n systemctl start __SVC_CLOUDFLARED__ 2>/dev/null || true
 sudo -n systemctl start __SVC_STATS__ 2>/dev/null || true
+[ -n "$DISCOVERY_SVC" ] && sudo -n systemctl start "$DISCOVERY_SVC" 2>/dev/null || true
 
 for i in 1 2 3 4 5 6; do
   sleep 10
@@ -63,6 +76,10 @@ done
 S1="$(svc_state __SVC_STRFRY__)"; [ "$S1" = "active" ] || S1=down
 S2="$(svc_state __SVC_CLOUDFLARED__)"; [ "$S2" = "active" ] || S2=down
 S3="$(svc_state __SVC_STATS__)"; [ "$S3" = "active" ] || S3=down
+S4=off
+if [ -n "$DISCOVERY_SVC" ]; then
+  S4="$(svc_state "$DISCOVERY_SVC")"; [ "$S4" = "active" ] || S4=down
+fi
 
 if [ "$NIP" = ok ]; then
   write_log recovered

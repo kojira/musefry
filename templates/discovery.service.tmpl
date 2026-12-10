@@ -1,0 +1,15 @@
+[Unit]
+Description=__RELAY_NAME__ relay-discovery reporter (__RELAY_HOST__ self-declaration)
+After=network.target __RELAY_NAME__-strfry.service
+Wants=__RELAY_NAME__-strfry.service
+
+[Service]
+Type=simple
+Environment=HOME=__HOME__
+WorkingDirectory=__BASE__/relay-discovery
+ExecStart=__NODE_BIN__ __BASE__/relay-discovery/bin/reporter.js __HOME__/.relay-discovery/config.json
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
