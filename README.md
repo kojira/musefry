@@ -37,6 +37,7 @@ RELAY_HOST=m.example.com ./setup.sh
 | `TUNNEL_NAME` | Cloudflare トンネルの名前 | `muse-relay` |
 | `TUNNEL_ID` | 既存トンネルを使う場合の UUID | — |
 | `WITH_DISCOVERY` | relay-discovery 段階1（自己申告）を入れるか。`0` で外せる | `1` |
+| `OPERATOR_PUBKEY` | 運営者の公開鍵（hex 64文字）。NIP-11 の `pubkey` に入り、自己申告に運営者の `p` タグが付く | 対話で質問（空欄でスキップ可） |
 
 スクリプトは冪等です。失敗したら原因を直してもう一度実行すれば、済んだ手順はスキップされて続きから進みます。
 
@@ -45,7 +46,7 @@ RELAY_HOST=m.example.com ./setup.sh
 対話が必要なのは次の2か所だけです。それ以外は全部自動です。
 
 1. `cloudflared tunnel login` — ブラウザで Cloudflare の認可ページが開くので、**リレーのホスト名を含むゾーン（ドメイン）を選択して許可**してください
-2. relay-discovery の rd-setup（`WITH_DISCOVERY=0` で外した場合は不要）— 自己申告のポリシーに関する質問に答えてください。その後の仕上げ（strfry.conf への `self` 行の記入、常駐サービスの設置・起動、ウォッチドッグの対象化）は setup.sh が自動で行います
+2. relay-discovery の rd-setup（`WITH_DISCOVERY=0` で外した場合は不要）— 自己申告のポリシーに関する質問に答えてください。続けて運営者の公開鍵（hex 64文字、空欄でスキップ可）も聞かれます（`OPERATOR_PUBKEY` 環境変数で渡せば質問は出ません）。その後の仕上げ（strfry.conf への `self` / `pubkey` 行の記入、自己申告の出す先の設定、常駐サービスの設置・起動、ウォッチドッグの対象化）は setup.sh が自動で行います
 
 ## 仕組み: なぜ「生存レシピ」が要るのか
 
@@ -113,13 +114,15 @@ exec で `~/nostr-relay/watchdog-agent.sh` を実行する（復旧時は最大9
 
 ## relay-discovery（自己申告）の仕上げ
 
-段階1（自己申告）は setup.sh の標準手順に含まれています（`WITH_DISCOVERY=0` で外した場合を除く）。運用者がやるのは rd-setup の質問（申告ポリシーの選択）に答えることだけで、仕上げは setup.sh が自動で行います:
+段階1（自己申告）は setup.sh の標準手順に含まれています（`WITH_DISCOVERY=0` で外した場合を除く）。運用者がやるのは rd-setup の質問（申告ポリシーの選択）に答えることと、続けて聞かれる運営者の公開鍵（hex 64文字、空欄でスキップ可。`OPERATOR_PUBKEY` 環境変数で渡せば質問は出ません）を入れることだけで、仕上げは setup.sh が自動で行います:
 
 1. rd-setup が作った鍵（`~/.relay-discovery/self.key`）からリレーの公開鍵を導出し、`$BASE/strfry.conf` の `relay.info` にある `self = "..."` の行へ記入する（strfry は設定を自動で読み直すので再起動は不要。変更前の strfry.conf は `strfry.conf.pre-discovery-backup` に残る）
-2. 常駐プロセスを systemd サービス（`<RELAY_NAME>-discovery`）として設置・起動する（ユニットの原本は他のサービスと同じく `$BASE/systemd/`）
-3. ウォッチドッグ（第1層・第2層の両スクリプト）が discovery サービスも対象に含む形で描画されるので、再起動や /etc ロールバックからの復旧も他のサービスと同様に効く
+2. 運営者の公開鍵を `relay.info` の `pubkey = "..."` の行へ記入する。これが入っていると、自己申告（kind 30166）に運営者の `p` タグが付き、誰のリレーか分かるようになる。スキップした場合は `p` タグなしで出る（あとから `OPERATOR_PUBKEY=... ./setup.sh` で再実行すれば入れられる）
+3. 自己申告の出す先（`~/.relay-discovery/config.json` の `publishTo`）に、読み取り用の公開リレー `wss://x.kojira.io` と `wss://n.kojira.io` を既定で足す。自リレーだけに出すと、ほかのリレーやクライアントから申告が見えないため。x/n は国別ブロックがなく、この VM のような US 出口からでも届くことを実測済み（2026-12-12。日本限定のリレーや国別ブロックのあるリレーは US 出口から弾かれる）。出す先を変えたい場合は config.json の `publishTo` を直接編集して discovery サービスを再起動する（setup.sh の再実行では、既存の出す先は消えず、x/n が足りなければ末尾に足される）
+4. 常駐プロセスを systemd サービス（`<RELAY_NAME>-discovery`）として設置・起動する（ユニットの原本は他のサービスと同じく `$BASE/systemd/`）
+5. ウォッチドッグ（第1層・第2層の両スクリプト）が discovery サービスも対象に含む形で描画されるので、再起動や /etc ロールバックからの復旧も他のサービスと同様に効く
 
-自己申告が実際に出ているかは、公開 NIP-11 に `"self"` が入っていることと、リレーに kind 30166 イベントが5分ごとに届いていることで確認できます（setup.sh の検証ステップでも `self` の有無をチェックします）。
+自己申告が実際に出ているかは、公開 NIP-11 に `"self"` と `"pubkey"` が入っていることと、リレーに kind 30166 イベントが5分ごとに届いていることで確認できます（setup.sh の検証ステップでも `self` / `pubkey` の有無をチェックします）。
 
 ## 正直な注意点
 

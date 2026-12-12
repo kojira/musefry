@@ -23,6 +23,8 @@
 #   TUNNEL_NAME    Cloudflare トンネルの名前。デフォルト muse-relay
 #   TUNNEL_ID      既存トンネルの UUID を使う場合に指定
 #   WITH_DISCOVERY relay-discovery 段階1の対話セットアップ。デフォルト 1 (入れる)。外すなら 0
+#   OPERATOR_PUBKEY 運営者の公開鍵 (hex 64文字)。NIP-11 の pubkey に入り、自己申告に
+#                  運営者の p タグが付く。省略時は対話で質問する (空欄でスキップ可)
 set -euo pipefail
 
 # ===== 設定 =====
@@ -33,6 +35,7 @@ TIMEZONE="${TIMEZONE:-Asia/Tokyo}"
 TUNNEL_NAME="${TUNNEL_NAME:-muse-relay}"
 TUNNEL_ID="${TUNNEL_ID:-}"
 WITH_DISCOVERY="${WITH_DISCOVERY:-1}"
+OPERATOR_PUBKEY="${OPERATOR_PUBKEY:-}"
 [ "${1:-}" = "--with-discovery" ] && WITH_DISCOVERY=1
 [ "${1:-}" = "--without-discovery" ] && WITH_DISCOVERY=0
 PKG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -317,8 +320,9 @@ step_discovery() {
   知らせる仕組みです (https://kojira.github.io/relay-discovery/)。
   常駐プログラムが1つ増えます (Node.js、メモリ 70〜100 MB 程度)。
   セットアップは対話式で、申告ポリシーに関する質問に答えてください。
-  その後の仕上げ (strfry.conf への self 行の記入、常駐サービスの設置・起動、
-  ウォッチドッグの対象化) はこのスクリプトが自動で行います。
+  その後の仕上げ (strfry.conf への self 行の記入、運営者の公開鍵の記入、
+  自己申告の出す先の設定、常駐サービスの設置・起動、ウォッチドッグの
+  対象化) はこのスクリプトが自動で行います。
 EOF
   [ -d "$BASE/relay-discovery/.git" ] || git clone https://github.com/kojira/relay-discovery "$BASE/relay-discovery"
   (cd "$BASE/relay-discovery" && npm ci --omit=dev)
@@ -357,6 +361,52 @@ EOF
     info "strfry.conf の self にリレーの公開鍵を設定しました (再起動不要)"
   else
     warn "strfry.conf に self 行が見つかりません。relay.info の中に self = \"$pubkey\" を手で足してください"
+  fi
+
+  # 運営者の公開鍵 (NIP-11 の pubkey)。入れておくと自己申告 (kind 30166) に
+  # 運営者の p タグが付き、誰のリレーか分かるようになる。
+  # OPERATOR_PUBKEY 環境変数があれば質問しない。空欄ならスキップ。
+  local operator_pubkey="$OPERATOR_PUBKEY"
+  if [ -z "$operator_pubkey" ] && [ -t 0 ]; then
+    read -r -p "  運営者 (あなた) の公開鍵 hex 64文字 (空欄でスキップ): " operator_pubkey || operator_pubkey=""
+  fi
+  if [ -z "$operator_pubkey" ]; then
+    info "運営者の公開鍵はスキップしました (自己申告に運営者の p タグは付きません。あとから OPERATOR_PUBKEY=... で再実行すれば入れられます)"
+  elif ! printf '%s' "$operator_pubkey" | grep -qE '^[0-9a-f]{64}$'; then
+    warn "運営者の公開鍵の形式が違います (hex 64文字)。pubkey 行の記入をスキップします"
+  elif grep -q "pubkey = \"$operator_pubkey\"" "$BASE/strfry.conf"; then
+    info "strfry.conf の pubkey は設定済みです"
+  elif grep -qE '^[[:space:]]*pubkey = ' "$BASE/strfry.conf"; then
+    [ -f "$BASE/strfry.conf.pre-discovery-backup" ] \
+      || cp "$BASE/strfry.conf" "$BASE/strfry.conf.pre-discovery-backup"
+    sed -i -E "s|^([[:space:]]*pubkey = )\"[^\"]*\"|\1\"$operator_pubkey\"|" "$BASE/strfry.conf"
+    info "strfry.conf の pubkey に運営者の公開鍵を設定しました (再起動不要)"
+  else
+    warn "strfry.conf に pubkey 行が見つかりません。relay.info の中に pubkey = \"$operator_pubkey\" を手で足してください"
+  fi
+
+  # 自己申告の出す先 (publishTo) に、読み取り用の公開リレーを既定で足す。
+  # 自分自身だけに出すと、ほかのリレーやクライアントから申告が見えない。
+  # x/n は国別ブロックがなく、US 出口の VM からでも届くことを実測済み (2026-12-12)。
+  # 既存の出す先は順序も含めて残し、足りない分だけ末尾に足す。
+  local publish_to
+  if publish_to="$(node -e '
+    const fs = require("node:fs");
+    const path = process.argv[1];
+    const cfg = JSON.parse(fs.readFileSync(path, "utf8"));
+    const defaults = ["wss://x.kojira.io", "wss://n.kojira.io"];
+    const cur = Array.isArray(cfg.publishTo) ? cfg.publishTo : [];
+    const merged = [...new Set(cur)];
+    for (const u of defaults) if (!merged.includes(u)) merged.push(u);
+    if (JSON.stringify(merged) !== JSON.stringify(cur)) {
+      cfg.publishTo = merged;
+      fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
+    }
+    console.log(merged.join(", "));
+  ' "$cfg" 2>/dev/null)"; then
+    info "自己申告の出す先 (publishTo): $publish_to"
+  else
+    warn "config.json の publishTo を更新できませんでした ($cfg を確認してください)。自己申告は自リレーのみに届く状態です"
   fi
 
   # 常駐サービスを設置して起動する (原本は $BASE/systemd/、/etc へはコピー)。
@@ -401,6 +451,11 @@ step_verify() {
       info "公開 NIP-11 の self (自己申告の鍵): OK"
     else
       warn "公開 NIP-11 に self が出ていません。strfry.conf の self 行を確認してください (設定の読み直しに少し時間がかかる場合があります)"
+    fi
+    if curl -s -m 10 -H 'Accept: application/nostr+json' "https://$RELAY_HOST/" | grep -qE '"pubkey":"[0-9a-f]{64}"'; then
+      info "公開 NIP-11 の pubkey (運営者): OK"
+    else
+      warn "公開 NIP-11 に pubkey が出ていません。自己申告に運営者の p タグは付きません (OPERATOR_PUBKEY=... で再実行すれば入れられます)"
     fi
   fi
   local title
